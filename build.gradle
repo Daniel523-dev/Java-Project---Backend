@@ -1,0 +1,76 @@
+plugins {
+    id "java"
+    id "edu.wpi.first.GradleRIO" version "2026.2.1"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+// build.bat produces both files in the PipeIPC repository root.
+// Support the local folder names used for the original and -tmp repositories.
+def pipeIpcCandidates = [file("../PipeIPC"), file("../PipeIPC-tmp")]
+def pipeIpcDir = pipeIpcCandidates.find {
+    new File(it, "pipeipc.jar").isFile() && new File(it, "pipeipc_jni.dll").isFile()
+}
+if (pipeIpcDir == null) {
+    throw new GradleException(
+        "PipeIPC build outputs were not found. Run build.bat in the sibling PipeIPC " +
+        "or PipeIPC-tmp directory. Expected pipeipc.jar and pipeipc_jni.dll."
+    )
+}
+def ROBOT_MAIN_CLASS = "frc.robot.Main"
+
+deploy {
+    targets {
+        roborio(getTargetTypeClass("RoboRIO")) {
+            team = project.frc.getTeamOrDefault(0)
+            debug = project.frc.getDebugOrDefault(false)
+            artifacts {
+                frcJava(getArtifactTypeClass("FRCJavaArtifact")) { jarTask = jar }
+            }
+        }
+    }
+}
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation wpi.java.deps.wpilib()
+    implementation wpi.java.vendor.java()
+    implementation files(new File(pipeIpcDir, "pipeipc.jar"))
+
+    roborioDebug wpi.java.deps.wpilibJniDebug(wpi.platforms.roborio)
+    roborioRelease wpi.java.deps.wpilibJniRelease(wpi.platforms.roborio)
+    nativeDebug wpi.java.deps.wpilibJniDebug(wpi.platforms.desktop)
+    nativeRelease wpi.java.deps.wpilibJniRelease(wpi.platforms.desktop)
+    simulationDebug wpi.sim.enableDebug()
+    simulationRelease wpi.sim.enableRelease()
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+}
+
+test { useJUnitPlatform() }
+wpi.java.debugJni = false
+wpi.java.configureExecutableTasks(jar)
+wpi.java.configureTestTasks(test)
+wpi.sim.addGui().defaultEnabled = true
+wpi.sim.addDriverstation()
+
+jar {
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    manifest {
+        attributes("Main-Class": ROBOT_MAIN_CLASS, "Robot-Class": "frc.robot.Robot")
+    }
+}
+
+gradle.projectsEvaluated {
+    tasks.withType(JavaExec).configureEach {
+        def current = systemProperties.get("java.library.path")
+        def extra = pipeIpcDir.absolutePath
+        systemProperty "java.library.path",
+            (current ? current + File.pathSeparator : "") + extra
+    }
+}
