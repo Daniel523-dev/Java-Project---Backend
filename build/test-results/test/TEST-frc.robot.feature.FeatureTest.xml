@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="frc.robot.feature.FeatureTest" tests="3" skipped="0" failures="0" errors="0" timestamp="2026-11-27T23:43:37" hostname="2310156-8QP39Y3" time="0.044">
+  <properties/>
+  <testcase name="shooterValidatesRangeAndReportsThroughInterface()" classname="frc.robot.feature.FeatureTest" time="0.033"/>
+  <testcase name="commonParentSupportsPolymorphism()" classname="frc.robot.feature.FeatureTest" time="0.006"/>
+  <testcase name="climberValidatesExtensionAndStops()" classname="frc.robot.feature.FeatureTest" time="0.002"/>
+  <system-out><![CDATA[]]></system-out>
+  <system-err><![CDATA[]]></system-err>
+</testsuite>
