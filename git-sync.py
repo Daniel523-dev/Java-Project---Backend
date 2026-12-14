@@ -242,7 +242,7 @@ def scan_and_commit(config: RepoConfig, branch: str, env: dict[str, str], db: St
     paths = eligible_stage_paths(config, env, old_hashes)
     for start in range(0, len(paths), 80):
         batch = paths[start:start + 80]
-        run_git(root, 'add', '-A', '--', *batch, env=env)
+        run_git(root, 'add', '-A', '--', *batch, '-f', env=env)
     staged = run_git(root, 'diff', '--cached', '--quiet', env=env, check=False)
     committed = False
     if staged.returncode == 1:
