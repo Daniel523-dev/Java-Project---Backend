@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 import hashlib
 import json
@@ -197,6 +198,29 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b''):digest.update(block)
     return digest.hexdigest()
 def nul_paths(data: bytes) -> list[str]:return [part.decode(errors='surrogateescape') for part in data.split(b'\x00') if part]
+def is_generated_path(relative: str) -> bool:
+    parts = relative.replace('\\', '/').split('/')
+    if any(part in {'__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache'} for part in parts):return True
+    return relative.lower().endswith(('.pyc', '.pyo', '.pyd'))
+def merge_in_progress(repo_path: Path, env: dict[str, str]) -> bool:
+    merge_head = run_git(repo_path, 'rev-parse', '--quiet', '--verify', 'MERGE_HEAD', env=env, check=False)
+    unmerged = run_git(repo_path, 'ls-files', '-u', '-z', env=env, check=False)
+    return merge_head.returncode == 0 or bool(unmerged.stdout)
+def remove_tracked_generated_files(config: RepoConfig, env: dict[str, str]) -> int:
+    root = config.path
+    listing = run_git(root, 'ls-files', '-z', env=env)
+    generated = [path for path in nul_paths(listing.stdout) if is_generated_path(path)]
+    for start in range(0, len(generated), 80):
+        batch = generated[start:start + 80]
+        run_git(root, 'rm', '-f', '--', *batch, env=env)
+    if generated:log.info('Removed %d tracked generated file(s) from %s', len(generated), config.name)
+    return len(generated)
+def stash_selector_for_oid(repo_path: Path, wanted_oid: str, env: dict[str, str]) -> Optional[str]:
+    listing = git_output(repo_path, 'stash', 'list', '--format=%H%x09%gd', env=env)
+    for line in listing.splitlines():
+        fields = line.split('\t', 1)
+        if len(fields) == 2 and fields[0] == wanted_oid:return fields[1]
+    return None
 def eligible_stage_paths(config: RepoConfig, env: dict[str, str], old_hashes) -> list[str]:
     root = config.path
     candidates: set[str] = set()
@@ -209,6 +233,7 @@ def eligible_stage_paths(config: RepoConfig, env: dict[str, str], old_hashes) ->
     eligible = []
     for relative in sorted(candidates):
         rel = relative.replace('\\', '/')
+        if is_generated_path(rel):continue
         if config.name == 'Backend' and rel == 'git-sync.py':continue
         full = root / Path(relative)
         if full.is_file():
@@ -228,6 +253,7 @@ def refresh_hash_table(config: RepoConfig, db: StateDB) -> None:
     if listing.returncode != 0:return
     for relative in nul_paths(listing.stdout):
         rel = relative.replace('\\', '/')
+        if is_generated_path(rel):continue
         if config.name == 'Backend' and rel == 'git-sync.py':continue
         full = root / Path(relative)
         try:
@@ -238,6 +264,8 @@ def refresh_hash_table(config: RepoConfig, db: StateDB) -> None:
     db.replace_hashes(config.name, values)
 def scan_and_commit(config: RepoConfig, branch: str, env: dict[str, str], db: StateDB) -> bool:
     root = config.path
+    if merge_in_progress(root, env):raise RuntimeError(f'{config.name} has an unfinished merge or unresolved index entries; resolve or abort it before syncing.')
+    remove_tracked_generated_files(config, env)
     old_hashes = db.hashes(config.name)
     paths = eligible_stage_paths(config, env, old_hashes)
     for start in range(0, len(paths), 80):
@@ -256,6 +284,7 @@ def scan_and_commit(config: RepoConfig, branch: str, env: dict[str, str], db: St
     return committed
 def fetch_and_merge(config: RepoConfig, branch: str, env: dict[str, str]) -> bool:
     root = config.path
+    if merge_in_progress(root, env):raise RuntimeError(f'{config.name} has an unfinished merge or unresolved index entries; resolve or abort it before syncing.')
     fetch = run_git(root,'fetch', 'origin',f'+refs/heads/{branch}:refs/remotes/origin/{branch}',env=env,check=False)
     if fetch.returncode != 0:
         message = fetch.stderr.decode(errors='replace').strip()
@@ -270,15 +299,15 @@ def fetch_and_merge(config: RepoConfig, branch: str, env: dict[str, str]) -> boo
     if behind == 0:return False
     status = run_git(root, 'status', '--porcelain', env=env)
     stash_created = False
-    stash_ref = None
+    stash_oid = None
     if status.stdout.strip():
-        before_stashes = git_output(root, 'stash', 'list', '--format=%gd', env=env).splitlines()
-        stash = run_git(root,'stash', 'push', '--all','-m', f'git-sync-{config.name}-{int(time.time())}',env=env,check=False)
+        before_stashes = set(git_output(root, 'stash', 'list', '--format=%H', env=env).splitlines())
+        stash = run_git(root, 'stash', 'push', '--all', '-m', f'git-sync-{config.name}-{int(time.time())}', env=env, check=False)
         if stash.returncode != 0:raise RuntimeError(f'Could not protect local changes in {config.name}: {stash.stderr.decode(errors="replace").strip()}')
-        after_stashes = git_output(root, 'stash', 'list', '--format=%gd', env=env).splitlines()
-        new_stashes = [ref for ref in after_stashes if ref not in before_stashes]
+        after_stashes = git_output(root, 'stash', 'list', '--format=%H', env=env).splitlines()
+        new_stashes = [oid for oid in after_stashes if oid not in before_stashes]
         if new_stashes:
-            stash_ref = new_stashes[0]
+            stash_oid = new_stashes[0]
             stash_created = True
         else:
             remaining = git_output(root, 'status', '--porcelain', env=env)
@@ -295,12 +324,13 @@ def fetch_and_merge(config: RepoConfig, branch: str, env: dict[str, str]) -> boo
                 raise RuntimeError(f'Merge failed for {config.name}: {detail}')
         merge_succeeded = True
     finally:
-        if stash_created and stash_ref:
-            restore = run_git(root,'stash', 'apply', '--index', stash_ref,env=env,check=False)
+        if stash_created and stash_oid:
+            restore = run_git(root, 'stash', 'apply', '--index', stash_oid, env=env, check=False)
             if restore.returncode != 0:
                 detail = restore.stderr.decode(errors='replace').strip() or restore.stdout.decode(errors='replace').strip()
-                raise RuntimeError(f'Local changes could not be fully restored in {config.name}. Your original changes remain protected in stash {stash_ref}. Resolve the conflicts manually before continuing. Details: {detail}')
-            run_git(root,'stash', 'drop', stash_ref,env=env)
+                raise RuntimeError(f'Local changes could not be fully restored in {config.name}. Your original changes remain protected in stash {stash_oid}. Resolve the conflicts manually before continuing. Details: {detail}')
+            selector = stash_selector_for_oid(root, stash_oid, env)
+            if selector is not None:run_git(root, 'stash', 'drop', selector, env=env)
     if merge_succeeded:log.info('Merged remote changes into %s while preserving local changes.', config.name)
     return merge_succeeded
 def commits_ahead(config: RepoConfig, branch: str, env: dict[str, str]) -> int:
@@ -330,6 +360,7 @@ def maybe_push(config: RepoConfig, branch: str, env: dict[str, str], db: StateDB
     log.info('Pushed %d commit(s) from %s', ahead, config.name)
 def process_repo(config: RepoConfig, branch: str, env: dict[str, str], db: StateDB, force_remote: bool=False) -> None:
     now = time.time()
+    if merge_in_progress(config.path, env):raise RuntimeError(f'{config.name} has an unfinished merge or unresolved index entries; resolve or abort it before syncing.')
     scan_and_commit(config, branch, env, db)
     schedule = db.schedule(config.name)
     due = force_remote or schedule['last_remote_check'] is None or now - schedule['last_remote_check'] >= REMOTE_INTERVAL
