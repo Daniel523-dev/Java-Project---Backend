@@ -256,7 +256,7 @@ def scan_and_commit(config: RepoConfig, branch: str, env: dict[str, str], db: St
     return committed
 def fetch_and_merge(config: RepoConfig, branch: str, env: dict[str, str]) -> bool:
     root = config.path
-    fetch = run_git(root, 'fetch', 'origin', f'+refs/heads/{branch}:refs/remotes/origin/{branch}', env=env, check=False)
+    fetch = run_git(root,'fetch', 'origin',f'+refs/heads/{branch}:refs/remotes/origin/{branch}',env=env,check=False)
     if fetch.returncode != 0:
         message = fetch.stderr.decode(errors='replace').strip()
         if "couldn't find remote ref" in message.lower() or 'could not find remote ref' in message.lower():return False
@@ -265,19 +265,44 @@ def fetch_and_merge(config: RepoConfig, branch: str, env: dict[str, str]) -> boo
     if not has_head(root):
         run_git(root, 'checkout', '-B', branch, f'origin/{branch}', env=env)
         return True
-    counts = git_output(root, 'rev-list', '--left-right', '--count', f'HEAD...origin/{branch}', env=env).split()
-    ahead, behind = (int(counts[0]), int(counts[1]))
+    counts = git_output(root, 'rev-list', '--left-right', '--count',f'HEAD...origin/{branch}', env=env).split()
+    ahead, behind = int(counts[0]), int(counts[1])
     if behind == 0:return False
-    merge = run_git(root, 'merge', '--no-edit', '-X', 'theirs', f'origin/{branch}', env=env, check=False)
-    if merge.returncode != 0:
-        error = merge.stderr.decode(errors='replace').lower()
-        run_git(root, 'merge', '--abort', env=env, check=False)
-        if 'unrelated histories' in error:merge = run_git(root, 'merge', '--allow-unrelated-histories', '--no-edit', '-X', 'theirs', f'origin/{branch}', env=env, check=False)
+    status = run_git(root, 'status', '--porcelain', env=env)
+    stash_created = False
+    stash_ref = None
+    if status.stdout.strip():
+        before_stashes = git_output(root, 'stash', 'list', '--format=%gd', env=env).splitlines()
+        stash = run_git(root,'stash', 'push', '--all','-m', f'git-sync-{config.name}-{int(time.time())}',env=env,check=False)
+        if stash.returncode != 0:raise RuntimeError(f'Could not protect local changes in {config.name}: {stash.stderr.decode(errors="replace").strip()}')
+        after_stashes = git_output(root, 'stash', 'list', '--format=%gd', env=env).splitlines()
+        new_stashes = [ref for ref in after_stashes if ref not in before_stashes]
+        if new_stashes:
+            stash_ref = new_stashes[0]
+            stash_created = True
+        else:
+            remaining = git_output(root, 'status', '--porcelain', env=env)
+            if remaining:raise RuntimeError(f'Local changes remain after attempting to stash {config.name}; refusing to merge.')
+    merge_succeeded = False
+    try:
+        merge = run_git(root,'merge', '--no-edit',f'origin/{branch}',env=env,check=False)
         if merge.returncode != 0:
             detail = merge.stderr.decode(errors='replace').strip()
-            raise RuntimeError(f'Merge failed for {config.name}: {detail}')
-    log.info('Merged remote changes into %s (remote side wins conflicting hunks)', config.name)
-    return True
+            if 'unrelated histories' in detail.lower():merge = run_git(root,'merge','--allow-unrelated-histories','--no-edit',f'origin/{branch}',env=env,check=False)
+            if merge.returncode != 0:
+                detail = merge.stderr.decode(errors='replace').strip() or merge.stdout.decode(errors='replace').strip()
+                run_git(root, 'merge', '--abort', env=env, check=False)
+                raise RuntimeError(f'Merge failed for {config.name}: {detail}')
+        merge_succeeded = True
+    finally:
+        if stash_created and stash_ref:
+            restore = run_git(root,'stash', 'apply', '--index', stash_ref,env=env,check=False)
+            if restore.returncode != 0:
+                detail = restore.stderr.decode(errors='replace').strip() or restore.stdout.decode(errors='replace').strip()
+                raise RuntimeError(f'Local changes could not be fully restored in {config.name}. Your original changes remain protected in stash {stash_ref}. Resolve the conflicts manually before continuing. Details: {detail}')
+            run_git(root,'stash', 'drop', stash_ref,env=env)
+    if merge_succeeded:log.info('Merged remote changes into %s while preserving local changes.', config.name)
+    return merge_succeeded
 def commits_ahead(config: RepoConfig, branch: str, env: dict[str, str]) -> int:
     root = config.path
     if not has_head(root):return 0
