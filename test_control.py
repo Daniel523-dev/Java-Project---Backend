@@ -3,7 +3,7 @@ import json, math, shlex, sys, threading, time
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
 KEYMAP_FILE=ROOT/"controller_keys.txt"
-PIPEIPC_DIR=next((p for p in (ROOT.parent/"PipeIPC-tmp",ROOT.parent/"PipeIPC",ROOT) if (p/"pipeipc.py").is_file()),None)
+PIPEIPC_DIR=ROOT.parent/"PipeIPC" /"pipeipc.py"
 if PIPEIPC_DIR is None:raise SystemExit("PipeIPC Python files not found.")
 sys.path.insert(0,str(PIPEIPC_DIR))
 try:from pipeipc import Client, SharedVars

@@ -1,5 +1,5 @@
 Left Stick:
-	# Move the left analog stick; no mechanism actions are currently bound to its axes.
+	# Move the left analog stick. No mechanism actions are bound to its axes.
 	Key binds:
 		x_negative: a
 		x_positive: d
@@ -7,7 +7,7 @@ Left Stick:
 		y_positive: s
 
 Right Stick:
-	# Move the right analog stick; no mechanism actions are currently bound to its axes.
+	# Move the right analog stick. No mechanism actions are bound to its axes.
 	Key binds:
 		x_negative: j
 		x_positive: l
@@ -15,7 +15,7 @@ Right Stick:
 		y_positive: k
 
 D-Pad:
-	# Set the directional pad direction; no mechanism actions are currently bound to it.
+	# Set the directional pad direction. No mechanism actions are bound to it.
 	Key binds:
 		up: up
 		right: right
@@ -23,7 +23,7 @@ D-Pad:
 		left: left
 
 Buttons:
-	# A: run shooter; B: extend climber; X: retract climber; Y, bumpers, triggers, Back, Start, and stick clicks currently have no command binding.
+	# A: run shooter. B: extend climber. X: retract climber. Y, bumpers, triggers, Back, Start, and stick clicks have no command binding.
 	Key binds:
 		a: space
 		b: e
